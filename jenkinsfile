@@ -1,0 +1,220 @@
+pipeline {
+    agent any
+    
+    parameters {
+        booleanParam(
+            name: 'FULL_DEPLOY',
+            defaultValue: false,
+            description: 'Deploy all services (Qdrant, Milvus, Attu + App). If false, only redeploy the chatbot app.'
+        )
+    }
+    
+    environment {
+        APP_NAME = 'altibbi-chatbot'
+        OPENAI_API_KEY = credentials('OPENAI_API_KEY')
+        ALTIBBI_TOKEN = credentials('ALTIBBI_TOKEN')
+        ALTIBBI_URL = credentials('ALTIBBI_URL')
+        APP_USERNAME = credentials('APP_USERNAME')
+        APP_PASSWORD = credentials('APP_PASSWORD')
+        QDRANT_API_KEY = credentials('QDRANT_API_KEY')
+        ATTU_USERNAME = credentials('ATTU_USERNAME')
+        ATTU_PASSWORD = credentials('ATTU_PASSWORD')
+        MONGO_ROOT_USERNAME = credentials('MONGO_ROOT_USERNAME')
+        MONGO_ROOT_PASSWORD = credentials('MONGO_ROOT_PASSWORD')
+        MONGODB_URI = "mongodb://\${MONGO_ROOT_USERNAME}:\${MONGO_ROOT_PASSWORD}@mongodb:27017/altibbi_chatbot?authSource=admin"
+        BUILD_VERSION = "${env.BUILD_NUMBER}"
+        IMAGE_TAG = "v${env.BUILD_NUMBER}"
+    }
+    
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.GIT_COMMIT_SHORT = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+                }
+            }
+        }
+        
+        stage('Setup Environment') {
+            steps {
+                sh 'mkdir -p data logs'
+                sh '''
+                    echo "Setting up environment..."
+                    docker-compose --version
+                    
+                    cat > .env << EOF
+OPENAI_API_KEY=$OPENAI_API_KEY
+ALTIBBI_URL=$ALTIBBI_URL
+ALTIBBI_TOKEN=$ALTIBBI_TOKEN
+APP_USERNAME=$APP_USERNAME
+APP_PASSWORD=$APP_PASSWORD
+QDRANT_URL=http://qdrant:6333
+QDRANT_API_KEY=$QDRANT_API_KEY
+ATTU_USERNAME=$ATTU_USERNAME
+ATTU_PASSWORD=$ATTU_PASSWORD
+MILVUS_HOST=milvus-lite
+MILVUS_PORT=19530
+MONGO_ROOT_USERNAME=$MONGO_ROOT_USERNAME
+MONGO_ROOT_PASSWORD=$MONGO_ROOT_PASSWORD
+MONGODB_URI=mongodb://$MONGO_ROOT_USERNAME:$MONGO_ROOT_PASSWORD@mongodb:27017/altibbi_chatbot?authSource=admin
+MONGO_DATABASE=altibbi
+APP_VERSION=$BUILD_VERSION
+IMAGE_TAG=$IMAGE_TAG
+BUILD_VERSION=$BUILD_VERSION
+EOF
+                    echo "✓ Environment setup completed"
+                '''
+            }
+        }
+        
+        stage('Build Docker Image') {
+            steps {
+                sh """
+                    docker build -t ${APP_NAME}:${IMAGE_TAG} \
+                        -t ${APP_NAME}:latest \
+                        -f dockerfile .
+                """
+            }
+        }
+        
+        stage('Deploy') {
+            steps {
+                script {
+                    if (params.FULL_DEPLOY) {
+                        echo "FULL DEPLOYMENT: Deploying all services (Qdrant, Milvus, MongoDB, Attu + App)"
+                        sh '''
+                            echo "Starting full deployment with docker-compose..."
+                            
+                            # Find and stop any container using port 27017 FIRST
+                            echo "Checking for containers using port 27017..."
+                            MONGO_CONTAINERS=$(docker ps -a --filter "publish=27017" --format "{{.ID}}")
+                            if [ ! -z "$MONGO_CONTAINERS" ]; then
+                                echo "Found container(s) using port 27017: $MONGO_CONTAINERS"
+                                echo "Stopping and removing conflicting MongoDB container(s)..."
+                                echo "$MONGO_CONTAINERS" | xargs -r docker stop
+                                echo "$MONGO_CONTAINERS" | xargs -r docker rm
+                            else
+                                echo "No containers found using port 27017"
+                            fi
+                            
+                            # Stop and remove existing stack
+                            docker-compose down --remove-orphans || true
+                            
+                            # Clean up specific containers that might conflict
+                            echo "Cleaning up any conflicting containers..."
+                            docker stop chatbot-app qdrant milvus-lite attu mongodb || true
+                            docker rm chatbot-app qdrant milvus-lite attu mongodb || true
+                            
+                            # Clean up any orphaned altibbi-chatbot containers
+                            docker ps -q --filter "ancestor=altibbi-chatbot" | xargs -r docker stop || true
+                            docker ps -aq --filter "ancestor=altibbi-chatbot" | xargs -r docker rm || true
+                            
+                            # Remove any conflicting networks
+                            docker network rm pipe_default || true
+                            
+                            # Start all services
+                            docker-compose up -d
+                            
+                            # Show running containers
+                            docker-compose ps
+                            
+                            echo "Full deployment completed successfully"
+                        '''
+                    } else {
+                        echo "APP-ONLY DEPLOYMENT: Only redeploying chatbot application"
+                        sh '''
+                            echo "Starting app-only deployment..."
+                            
+                            # Find and stop any container using port 27017 if needed
+                            echo "Checking for containers using port 27017..."
+                            MONGO_CONTAINERS=$(docker ps -a --filter "publish=27017" --format "{{.ID}}")
+                            if [ ! -z "$MONGO_CONTAINERS" ]; then
+                                # Check if it's not our own MongoDB container
+                                OUR_MONGO=$(docker ps -q -f name=mongodb)
+                                if [ "$MONGO_CONTAINERS" != "$OUR_MONGO" ]; then
+                                    echo "Found conflicting container(s) using port 27017: $MONGO_CONTAINERS"
+                                    echo "Stopping conflicting MongoDB container(s)..."
+                                    echo "$MONGO_CONTAINERS" | xargs -r docker stop
+                                    echo "$MONGO_CONTAINERS" | xargs -r docker rm
+                                fi
+                            fi
+                            
+                            # Check if infrastructure services are running
+                            echo "Checking infrastructure services status..."
+                            
+                            # Check if services exist and are running
+                            QDRANT_RUNNING=$(docker ps -q -f name=qdrant)
+                            MILVUS_RUNNING=$(docker ps -q -f name=milvus-lite)
+                            ATTU_RUNNING=$(docker ps -q -f name=attu)
+                            MONGODB_RUNNING=$(docker ps -q -f name=mongodb)
+                            
+                            if [ -z "$QDRANT_RUNNING" ] || [ -z "$MILVUS_RUNNING" ] || [ -z "$ATTU_RUNNING" ] || [ -z "$MONGODB_RUNNING" ]; then
+                                echo "Infrastructure services not fully running. Starting them first..."
+                                
+                                # Start infrastructure services only
+                                docker-compose up -d qdrant milvus-lite attu mongodb
+                                
+                                echo "⏳ Waiting for infrastructure services to be ready..."
+                                sleep 15
+                                
+                                # Verify they're running
+                                docker-compose ps
+                            else
+                                echo "Infrastructure services already running"
+                            fi
+                            
+                            # Stop and remove only the app container
+                            echo "Stopping existing chatbot app..."
+                            docker stop chatbot-app || true
+                            docker rm chatbot-app || true
+                            
+                            # Deploy only the chatbot app (no dependencies restart)
+                            echo "Deploying new chatbot app version..."
+                            docker-compose up -d --no-deps chatbot-app
+                            
+                            # Show running containers
+                            docker-compose ps
+                            
+                            echo "✅ App-only deployment completed successfully"
+                            echo "📊 Services Status:"
+                            docker-compose ps --format "table {{.Service}}\t{{.State}}\t{{.Ports}}"
+                        '''
+                    }
+                }
+                
+                archiveArtifacts artifacts: '.env', 
+                               fingerprint: true,
+                               allowEmptyArchive: true
+            }
+            post {
+                always {
+                    sh '''
+                        docker image prune -f || true
+                        docker system df || true
+                    '''
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            script {
+                if (params.FULL_DEPLOY) {
+                    echo "🎉 Full deployment successful! Application ${APP_NAME}:${IMAGE_TAG} and all infrastructure services are running!"
+                } else {
+                    echo "🎉 App deployment successful! Application ${APP_NAME}:${IMAGE_TAG} is updated and running!"
+                }
+            }
+        }
+        
+        failure {
+            echo "❌ Pipeline failed! Check logs for details."
+            sh 'docker-compose logs --tail=50 chatbot-app || true'
+        }
+    }
+}

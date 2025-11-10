@@ -1,0 +1,59 @@
+# Altibbi RAG Chatbot Requirements
+# Install with: pip install -r requirements.txt
+
+# Core web framework
+streamlit>=1.28.0
+
+# OpenAI API
+openai>=1.0.0
+
+# Vector databases
+pymilvus>=2.3.0
+qdrant-client>=1.6.0
+
+# MongoDB for chat history
+pymongo>=4.5.0
+
+# Document processing
+PyPDF2>=3.0.0
+Pillow>=10.0.0
+
+# Data processing
+numpy>=1.24.0
+pandas>=2.0.0
+
+# HTTP requests
+requests>=2.31.0
+aiohttp>=3.8.0
+
+# Text processing
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+
+# Environment management
+python-dotenv>=1.0.0
+
+# JSON handling
+ujson>=5.8.0
+
+# Progress bars
+tqdm>=4.66.0
+
+# Type hints
+typing-extensions>=4.8.0
+
+# Async support
+aiofiles>=23.2.0
+
+# Math and scientific computing
+scipy>=1.11.0
+
+# Optional: For advanced text processing
+# nltk>=3.8.0
+# spacy>=3.7.0
+
+# Optional: For better error handling
+# sentry-sdk>=1.32.0
+
+# Optional: For caching
+# redis>=5.0.0
