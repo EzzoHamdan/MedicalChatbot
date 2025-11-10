@@ -5,7 +5,7 @@
 
 ## 👋 About This Project
 
-Hey! This is the project I built during my internship at a medical technology company. I was tasked with creating an intelligent medical chatbot system **from scratch**—and I mean truly from scratch. No pre-existing datasets, no ready-made solutions, just me, the problem, and a lot of learning ahead.
+Hey! This is the project I built during my internship at a Altibbi. I was tasked with creating an intelligent medical chatbot system **from scratch**—and I mean truly from scratch. No pre-existing datasets, no ready-made solutions, just me, the problem, and a lot of learning ahead.
 
 This README is my story of what I built, what I learned, and advice for anyone embarking on a similar journey.
 
